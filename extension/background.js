@@ -27,9 +27,10 @@ function connectWebSocket(port = 8765) {
   }
 
   currentPort = port;
+  const url = `ws://127.0.0.1:${port}`;
 
   try {
-    ws = new WebSocket(`ws://localhost:${port}`);
+    ws = new WebSocket(url);
   } catch (e) {
     console.error('创建 WebSocket 失败:', e);
     scheduleReconnect();
@@ -37,7 +38,7 @@ function connectWebSocket(port = 8765) {
   }
 
   ws.onopen = () => {
-    console.log(`WebSocket 连接成功: ws://localhost:${port}`);
+    console.log(`WebSocket 连接成功: ${url}`);
     reconnectAttempts = 0;
     // 注册为扩展客户端
     ws.send(JSON.stringify({ type: 'register', client_type: 'extension' }));

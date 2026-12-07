@@ -8,6 +8,7 @@ import asyncio
 import json
 import threading
 import time
+from concurrent.futures import Future
 from typing import Any, Callable, Dict, Optional
 from loguru import logger
 import websockets
@@ -30,12 +31,10 @@ class WebSocketServer:
         self._connected_event = asyncio.Event()
         self._lock = asyncio.Lock()
         self._shutdown_event = asyncio.Event()
-        self._server: Optional[Any] = None
 
         # 心跳和重连
         self._heartbeat_interval = 5  # 秒
         self._last_heartbeat = 0
-        self._heartbeat_task: Optional[asyncio.Task] = None
         self._on_disconnect: Optional[Callable] = None
         self._on_reconnect: Optional[Callable] = None
 
@@ -95,16 +94,17 @@ class WebSocketServer:
                     await self._response_queues[request_id].put(data)
 
         except websockets.exceptions.ConnectionClosed:
-            logger.info("Chrome 扩展断开连接")
-            self.extension_ws = None
-            self._connected_event.clear()
-
-            # 触发断开回调
-            if self._on_disconnect:
-                try:
-                    self._on_disconnect()
-                except Exception as e:
-                    logger.error(f"断开回调执行失败: {e}")
+            pass
+        finally:
+            if self.extension_ws is websocket:
+                self.extension_ws = None
+                self._connected_event.clear()
+                logger.info("Chrome 扩展断开连接")
+                if self._on_disconnect:
+                    try:
+                        self._on_disconnect()
+                    except Exception as e:
+                        logger.error(f"断开回调执行失败: {e}")
 
     async def _heartbeat_loop(self):
         """心跳检测循环"""
@@ -173,33 +173,25 @@ class WebSocketServer:
             async with self._lock:
                 self._response_queues.pop(request_id, None)
 
-    async def start(self):
+    async def start(self, on_listening: Optional[Callable[[], None]] = None):
         """启动服务端"""
-        logger.info(f"WebSocket 服务端启动: ws://{self.host}:{self.port}")
-
-        self._server = await websockets.serve(
-            self._handler, self.host, self.port,
+        listen_host = "127.0.0.1" if self.host == "localhost" else self.host
+        async with websockets.serve(
+            self._handler, listen_host, self.port,
             max_size=None  # 不限制消息大小，由调用方自行控制
-        )
-        logger.info("等待 Chrome 扩展连接...")
-
-        # 启动心跳检测
-        self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
-
-        # 等待关闭信号
-        await self._shutdown_event.wait()
-
-        # 停止心跳
-        if self._heartbeat_task:
-            self._heartbeat_task.cancel()
+        ):
+            logger.info(f"WebSocket 服务端已监听: ws://{listen_host}:{self.port}")
+            if on_listening is not None:
+                on_listening()
+            heartbeat_task = asyncio.create_task(self._heartbeat_loop())
             try:
-                await self._heartbeat_task
-            except asyncio.CancelledError:
-                pass
-
-        # 关闭服务器
-        self._server.close()
-        await self._server.wait_closed()
+                await self._shutdown_event.wait()
+            finally:
+                heartbeat_task.cancel()
+                try:
+                    await heartbeat_task
+                except asyncio.CancelledError:
+                    pass
         logger.info("WebSocket 服务端已关闭")
 
     def shutdown(self):
@@ -222,7 +214,6 @@ class SyncWebSocketServer:
         self._server: Optional[WebSocketServer] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread: Optional[threading.Thread] = None
-        self._started_event = threading.Event()
 
     @property
     def connected(self) -> bool:
@@ -230,27 +221,49 @@ class SyncWebSocketServer:
         return self._server.connected if self._server else False
 
     def start(self):
-        """启动服务端（非阻塞）"""
-        self._server = WebSocketServer(self.host, self.port)
-        self._loop = asyncio.new_event_loop()
+        """在后台启动服务端，等到端口开始监听后返回。"""
+        if self._thread is not None and self._thread.is_alive():
+            return
+
+        server = WebSocketServer(self.host, self.port)
+        self._server = server
+        started = Future()
+
+        async def run_server():
+            self._loop = asyncio.get_running_loop()
+            await server.start(lambda: started.set_result(None))
 
         def run_loop():
-            asyncio.set_event_loop(self._loop)
-            self._started_event.set()
-            self._loop.run_until_complete(self._server.start())
+            try:
+                asyncio.run(run_server())
+            except Exception as exc:
+                if started.done():
+                    logger.exception("WebSocket 服务端异常退出")
+                else:
+                    started.set_exception(exc)
+            finally:
+                self._loop = None
 
         self._thread = threading.Thread(target=run_loop, daemon=True)
         self._thread.start()
-        self._started_event.wait()
-        logger.info(f"WebSocket 服务端已启动: ws://{self.host}:{self.port}")
+        try:
+            started.result()
+        except Exception:
+            self._thread.join()
+            raise
 
     def stop(self):
         """停止服务端"""
-        if self._server:
-            self._server.shutdown()
+        loop, server = self._loop, self._server
+        if loop is not None and server is not None:
+            try:
+                loop.call_soon_threadsafe(server.shutdown)
+            except RuntimeError:
+                if not loop.is_closed():
+                    raise
 
-        if self._thread:
-            self._thread.join(timeout=3)
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join()
 
         logger.info("WebSocket 服务端已停止")
 

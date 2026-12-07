@@ -40,9 +40,12 @@ class Browser:
         self._ws_server.start()
         logger.info("正在等待 Chrome 扩展连接...")
 
-        # 等待扩展连接
-        if not self._ws_server.wait_for_connection(timeout):
-            raise TimeoutError("等待 Chrome 扩展连接超时，请确保扩展已安装并输入了正确的端口号")
+        try:
+            if not self._ws_server.wait_for_connection(timeout):
+                raise TimeoutError("等待 Chrome 扩展连接超时，请确认已在扩展弹窗点击连接且端口一致")
+        except (Exception, KeyboardInterrupt):
+            self._ws_server.stop()
+            raise
 
         self.connected = True
         logger.info("Chrome 扩展已连接！")
