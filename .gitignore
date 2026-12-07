@@ -1,0 +1,52 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+*.egg-info/
+dist/
+build/
+*.egg
+
+# UV
+.python-version
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# 测试
+.coverage
+htmlcov/
+.pytest_cache/
+.cache/
+
+# 生成的文件
+*.txt
+*.crx
+*.pem
+*.p12
+
+# 打包输出
+BrowserProxy_*.zip
+BrowserProxy_*.crx
+
+# 测试场景（本地测试用，不提交）
+demo/douban_test/
+demo/form_test/
+demo/advanced_test/
+demo/complex_test/
+demo/movies.json
